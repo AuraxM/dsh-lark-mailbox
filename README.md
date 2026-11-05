@@ -2,7 +2,7 @@
 
 **把 Lark / 飞书消息接入 DeepSeek Harness 的 Agent Mailbox。**
 
-`@local/dsh-lark-mailbox` 是 Agent Mailbox 的 Lark 来源插件。它复用本机已登录的官方 `lark-cli`，以机器人实时事件或用户身份轮询获取新消息，经过会话白名单、发送者、消息类型和速率过滤后，归一化为统一的 Mail 事件交给 Mailbox 核心投递。
+`@local/dsh-lark-mailbox` 是 Agent Mailbox 的 Lark 来源插件。它复用本机已登录的官方 `lark-cli`，以机器人实时事件或用户身份轮询获取新消息，按身份应用会话范围，再经过发送者、消息类型和速率过滤后，归一化为统一的 Mail 事件交给 Mailbox 核心投递。
 
 插件不直接操作 Agent、不注入提示词、不保存凭证，也不需要把任何服务暴露到公网。
 
@@ -26,9 +26,9 @@
 
 ## 特性
 
-- **两种身份，自动选择**：机器人实时事件、用户轮询，或由 `auto` 探测后自动回退。
-- **默认关闭，白名单优先**：来源默认禁用；启用前必须至少选择一个会话，未命中白名单的消息不会进入 Mailbox。
-- **发布前过滤**：会话、发送者、消息类型、每分钟事件预算，全部在 `publish` 之前执行。
+- **两种身份，自动选择**：Bot 实时事件监听全部 Bot 会话；用户身份轮询已选会话；`auto` 优先 Bot，回退用户时按已选会话。
+- **默认关闭，范围明确**：来源默认禁用；Bot 身份无需会话列表，用户/自动身份启用前必须至少选择一个会话。
+- **发布前过滤**：会话（用户/自动身份）、发送者、消息类型、每分钟事件预算，全部在 `publish` 之前执行。
 - **稳定去重**：以 Lark `message_id` 作为事件 ID，重复投递不会产生重复 Mail。
 - **零第三方依赖**：只调用本机已有的 `lark-cli`，不安装、不升级、不修改 CLI Profile。
 - **Settings 集成**：在 **Settings → Agent Mailbox → Lark 来源** 中图形化选择会话、查看授权状态。
@@ -88,8 +88,8 @@ plugin_manager action=install_bundle target=<path-to-lark-mailbox>
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `false` | 关闭时不启动监听，也不执行轮询 |
-| `identityMode` | `auto` | `auto` / `bot` / `user` |
-| `conversationAllowlist` | `[]` | 必填（启用时至少一项）；按 chat_id 在发布前过滤 |
+| `identityMode` | `auto` | `auto` / `bot` / `user`；显式 `bot` 实时监听 Bot 所在全部会话 |
+| `conversationAllowlist` | `[]` | `user`/`auto` 启用时必填（至少一项），按 chat_id 在发布前过滤；显式 `bot` 忽略该列表并监听全部 Bot 会话 |
 | `accountAllowlist` | `[]` | 可选，发送者 open_id 白名单；Settings 默认不展示 |
 | `messageTypeAllowlist` | `["text", "post"]` | 只接收选中的消息类型 |
 | `maxEventsPerMinute` | `60` | 来源级每分钟事件预算，超出部分丢弃并标记 degraded |
@@ -102,9 +102,9 @@ plugin_manager action=install_bundle target=<path-to-lark-mailbox>
 
 | 模式 | 行为 | 限制 |
 | --- | --- | --- |
-| `bot` | 先做只读 dry-run 探测，再消费 `im.message.receive_v1` 实时事件 | 过滤所有 bot 发送者以避免回声；只有本地高水位，没有 Lark 侧 ack |
-| `user` | 用 `whoami` 取得自身 open_id，按间隔轮询白名单会话的历史消息 | 始终是 `degraded`；只覆盖话题根消息；不回补停机期间的消息 |
-| `auto` | 先探测 bot；bot 不可用且 user 已登录并配置了会话白名单时降级；user 失败后重探 bot | 两者都不可用时保持 degraded 并指数退避，不伪造实时能力 |
+| `bot` | 先做只读 dry-run 探测，再消费 `im.message.receive_v1` 实时事件；显式 Bot 身份监听其所在全部会话 | 过滤所有 bot 发送者以避免回声；只有本地高水位，没有 Lark 侧 ack；不覆盖 Bot 未加入的会话 |
+| `user` | 用 `whoami` 取得自身 open_id，按间隔轮询已选会话的历史消息 | 始终是 `degraded`；只覆盖话题根消息；不回补停机期间的消息 |
+| `auto` | 先探测 bot；Bot 可用时仍按已选会话过滤；bot 不可用且 user 已登录并配置了会话白名单时降级；user 失败后重探 bot | 两者都不可用时保持 degraded 并指数退避，不伪造实时能力；全量监听请显式选择 Bot |
 
 ## 工作原理
 
@@ -129,7 +129,7 @@ lark-cli
 - `accepted` / `duplicate` 在 Mail 与 Delivery 快照落盘后才返回，来源随后才推进游标。
 - `retryable` 用同一 `eventId` 退避重试；`rejected` 不做原样重试。
 - 正文按 UTF-8 字节截断且不切断 code point；附件只保留有界元数据，不传 Base64。
-- 账号白名单与会话白名单在发布前按 AND 执行。
+- 账号白名单始终执行；用户/自动身份的会话白名单在发布前按 AND 执行，Bot 身份监听全部 Bot 会话。
 
 ## 安全与隐私
 
@@ -137,7 +137,7 @@ lark-cli
 - **日志**：错误信息在写入状态前会脱敏 `app_secret`、`access_token`、`Authorization`、`Bearer` 等模式。
 - **网络**：配置写入只接受 loopback 请求；插件不启动公网服务，也不接收 webhook 回调。
 - **数据**：Mail 正文受 `maxTextBytes` 限制；不下载附件资源，只在允许范围内传递元数据。
-- **默认值**：来源默认关闭，未配置会话白名单时不允许启用。
+- **默认值**：来源默认关闭；用户/自动身份未配置会话白名单时不允许启用，Bot 身份不需要会话列表。
 
 ## 已知限制
 
@@ -159,7 +159,7 @@ user 模式本身就是降级形态；如果使用 `auto`，通常是 bot 不可
 
 **收不到新消息？**
 
-依次检查：来源是否启用、会话是否在白名单内、消息类型是否在允许列表、发送者是否被账号白名单过滤、是否触发了每分钟预算。
+依次检查：来源是否启用、身份模式（Bot 监听全部 Bot 会话；用户/自动按已选会话）、消息类型是否在允许列表、发送者是否被账号白名单过滤、是否触发了每分钟预算。
 
 **会把历史消息一次性灌进来吗？**
 
@@ -178,7 +178,7 @@ node --test test/*.test.js
 node scripts/validate.mjs
 ```
 
-当前状态：17 个 JavaScript 文件通过语法检查，51 个测试全部通过。
+当前状态：17 个 JavaScript 文件通过语法检查，55 个测试全部通过。
 
 ## 目录结构
 

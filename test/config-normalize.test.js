@@ -16,7 +16,7 @@ test('Config is a dependency-free Standard Schema with safe defaults', () => {
 test('config rejects secret fields, malformed identities and duplicate allowlists', () => {
   assert.ok(checkConfig({ appSecret: 'do-not-accept' }).issues);
   assert.ok(checkConfig({ identityMode: 'sideways' }).issues);
-  assert.ok(checkConfig({ identityMode: 'user' }).issues);
+  assert.ok(checkConfig({ enabled: true, identityMode: 'user' }).issues);
   assert.ok(checkConfig({ accountAllowlist: ['ou_a', 'ou_a'] }).issues);
   assert.ok(checkConfig({ reconnectInitialMs: 2000, reconnectMaxMs: 1000 }).issues);
   assert.equal(validateConfig({ identityMode: 'user', conversationAllowlist: ['oc_1'] }).identityMode, 'user');
@@ -70,9 +70,14 @@ test('runtime source config is disabled and closed by default', () => {
   assert.deepEqual(result.value.conversationAllowlist, []);
 });
 
-test('runtime source config refuses an enabled source without conversation scope', () => {
-  const result = checkRuntimeConfig({ enabled: true, identityMode: 'bot' });
-  assert.ok(result.issues.some((entry) => /conversationAllowlist/.test(entry.path?.[0] || entry.message)));
+test('bot identity accepts an empty conversation list while user/auto still require one', () => {
+  const bot = checkRuntimeConfig({ enabled: true, identityMode: 'bot' });
+  assert.equal(bot.issues, undefined);
+  assert.deepEqual(bot.value.conversationAllowlist, []);
+  const user = checkRuntimeConfig({ enabled: true, identityMode: 'user' });
+  assert.ok(user.issues.some((entry) => /conversationAllowlist/.test(entry.path?.[0] || entry.message)));
+  const auto = checkRuntimeConfig({ enabled: true, identityMode: 'auto' });
+  assert.ok(auto.issues.some((entry) => /conversationAllowlist/.test(entry.path?.[0] || entry.message)));
   const valid = checkRuntimeConfig({
     enabled: true,
     identityMode: 'bot',

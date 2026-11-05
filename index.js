@@ -127,6 +127,7 @@ export async function apply(ctx, rawConfig, options = {}) {
   let configChain = Promise.resolve();
   const actions = buildActions(staticConfig, () => currentRuntimeConfig, options);
   function validateSubscription(match) {
+    if (currentRuntimeConfig.identityMode === 'bot') return;
     const requested = Array.isArray(match.conversationIds) ? match.conversationIds : [];
     if (requested.length === 0) return;
     const allowed = new Set(currentRuntimeConfig.conversationAllowlist || []);

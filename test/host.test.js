@@ -135,6 +135,56 @@ test('subscription scope validates against configured Lark conversations', async
   await effects[0]();
 });
 
+test('bot identity with an empty conversation list starts the all-conversation listener', async () => {
+  const { ctx, effects, source, setRuntimeConfig, registration } = host();
+  setRuntimeConfig({
+    enabled: true,
+    identityMode: 'bot',
+    conversationAllowlist: [],
+    accountAllowlist: [],
+    messageTypeAllowlist: ['text'],
+    maxEventsPerMinute: 60,
+    maxTextBytes: 32768,
+    pollIntervalMs: 15000,
+  });
+  const transports = [];
+  await apply(ctx, {}, {
+    selector: { async select() { return { identity: 'bot', detail: 'mock' }; } },
+    transportFactory: () => {
+      const transport = new MockTransport('bot');
+      transport.run = async (_onEvent, { signal }) => { await abortableDelay(60000, signal); };
+      transports.push(transport);
+      return transport;
+    },
+  });
+  assert.equal(transports.length, 1);
+  const fields = registration.definition.settings.groups.flatMap((group) => group.fields);
+  const conversations = fields.find((field) => field.key === 'conversationAllowlist');
+  assert.deepEqual(conversations.visibleWhen, { key: 'identityMode', in: ['user', 'auto'] });
+  assert.ok(source.statuses.some((status) => /starting/.test(status.detail)));
+  await effects[0]();
+});
+
+test('bot subscription scope accepts conversations outside the saved allowlist', async () => {
+  const { ctx, effects, setRuntimeConfig, registration } = host();
+  setRuntimeConfig({
+    enabled: false,
+    identityMode: 'bot',
+    conversationAllowlist: [],
+    accountAllowlist: [],
+    messageTypeAllowlist: ['text'],
+    maxEventsPerMinute: 60,
+    maxTextBytes: 32768,
+    pollIntervalMs: 15000,
+  });
+  await apply(ctx, {}, {
+    selector: { async select() { return { identity: 'bot', detail: 'mock' }; } },
+    transportFactory: () => { throw new Error('disabled source has no transport'); },
+  });
+  assert.doesNotThrow(() => registration.definition.validateSubscription({ sourceId: 'lark', conversationIds: ['oc_any_bot_chat'] }));
+  await effects[0]();
+});
+
 test('saving enabled settings starts a listener and saving disabled stops it', async () => {
   const { ctx, effects, source, setRuntimeConfig, emitConfig } = host();
   const disabled = {

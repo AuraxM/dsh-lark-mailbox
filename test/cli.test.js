@@ -30,6 +30,21 @@ test('user polling command is read-only and uses offset ISO without resource dow
   assert.equal(invocation.includes('--page-all'), false);
 });
 
+test('chat candidates are ordered by recent activity', async () => {
+  const calls = [];
+  const cli = new LarkCli({
+    executor: async (args) => {
+      calls.push(args);
+      return { ok: true, data: { chats: [], has_more: false, page_token: '' } };
+    },
+  });
+  await cli.listChats({});
+  await cli.listChats({ query: 'build' });
+  assert.ok(calls[0].includes('active_time'));
+  assert.ok(calls[0].includes('p2p,group'));
+  assert.ok(calls[1].includes('update_time'));
+});
+
 test('bot probe requires an actually ready dry-run decision', async () => {
   const cli = new LarkCli({ executor: async () => ({
     ok: true,

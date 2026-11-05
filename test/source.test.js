@@ -35,7 +35,7 @@ test('bot self events and current-user poll messages are filtered before publish
 test('account and conversation allowlists run before publish', async () => {
   let publishes = 0;
   const { runner } = makeRunner({
-    config: testConfig({ accountAllowlist: ['ou_alice'], conversationAllowlist: ['oc_allowed'] }),
+    config: testConfig({ identityMode: 'auto', accountAllowlist: ['ou_alice'], conversationAllowlist: ['oc_allowed'] }),
     publish: async () => { publishes += 1; return { status: 'accepted' }; },
   });
   const transport = new MockTransport('bot');
@@ -44,6 +44,19 @@ test('account and conversation allowlists run before publish', async () => {
   assert.equal(publishes, 0);
   await runner.processEvent(botEvent({ chat_id: 'oc_allowed' }), transport);
   assert.equal(publishes, 1);
+});
+
+test('bot identity publishes every bot-visible conversation without an allowlist', async () => {
+  let publishes = 0;
+  const { runner } = makeRunner({
+    config: testConfig({ identityMode: 'bot', conversationAllowlist: [] }),
+    publish: async () => { publishes += 1; return { status: 'accepted' }; },
+  });
+  const transport = new MockTransport('bot');
+  assert.equal(await runner.processEvent(botEvent({ chat_id: 'oc_not_selected' }), transport), 'accepted');
+  assert.equal(publishes, 1);
+  assert.equal(runner.conversationFilter.size, 0);
+  assert.equal(runner.allConversations, true);
 });
 
 test('redelivered message_id stays stable while diagnostic event_id may change', async () => {
