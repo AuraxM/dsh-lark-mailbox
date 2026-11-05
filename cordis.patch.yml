@@ -1,0 +1,7 @@
+- insert:
+    - id: lark-mailbox
+      name: '@local/dsh-lark-mailbox'
+      inject:
+        - agentMailbox
+      config:
+        sourceInstance: main

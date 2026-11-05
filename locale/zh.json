@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Lark Mailbox 来源",
+    "description": "通过 lark-cli 接收 Lark 事件；在 Agent Mailbox 设置中选择会话白名单、消息类型、限流与身份。"
+  }
+}

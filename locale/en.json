@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Lark Mailbox Source",
+    "description": "Receives Lark events through lark-cli with Mailbox Settings for conversation allowlists, message types, rate limits, and identity."
+  }
+}

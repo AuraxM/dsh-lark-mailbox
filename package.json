@@ -1,0 +1,43 @@
+{
+  "name": "@local/dsh-lark-mailbox",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Host-only Lark/Feishu source for Agent Mailbox, using lark-cli bot events or explicitly degraded user polling.",
+  "exports": {
+    ".": "./index.js",
+    "./config": "./lib/config.js",
+    "./settings": "./lib/settings.js",
+    "./normalize": "./lib/normalize.js",
+    "./source": "./lib/source.js",
+    "./transports": "./lib/transports.js",
+    "./cli": "./lib/cli.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "scripts",
+    "test",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "test": "node --test test/*.test.js",
+    "validate": "node scripts/validate.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

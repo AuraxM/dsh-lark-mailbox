@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">Lark Mailbox Source</title>
+  <desc id="desc">An original geometric bird delivering a message into a mailbox.</desc>
+  <defs>
+    <linearGradient id="sky" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4f8cff"/>
+      <stop offset="1" stop-color="#7357d9"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#sky)"/>
+  <path d="M12 20.5 25.5 13l7 5.2L46 12l-3.5 14.2L31 34l-8-7.2L12 20.5Z" fill="#fff" opacity=".96"/>
+  <path d="m23 27 8 7 11.5-7.8L36 36.5 31 40l-8-13Z" fill="#cfe4ff"/>
+  <rect x="15" y="34" width="35" height="20" rx="5" fill="#172b52"/>
+  <path d="M17 39.5 32.5 49 48 39.5" fill="none" stroke="#8fe3d0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M47 31v12" stroke="#ffd166" stroke-width="3" stroke-linecap="round"/>
+  <path d="M47 31h8l-3 5h-5" fill="#ffd166"/>
+</svg>
