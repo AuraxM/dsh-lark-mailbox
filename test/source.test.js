@@ -23,6 +23,7 @@ test('bot self events and current-user poll messages are filtered before publish
   let publishes = 0;
   const { runner } = makeRunner({ publish: async () => { publishes += 1; return { status: 'accepted' }; } });
   const bot = new MockTransport('bot');
+  bot.selfOpenId = 'ou_own_bot';
   await runner.processEvent(botEvent({ sender_type: 'bot', sender_id: 'ou_own_bot' }), bot);
   assert.equal(bot.localHighWatermark, '');
   const user = new MockTransport('user');
@@ -30,6 +31,38 @@ test('bot self events and current-user poll messages are filtered before publish
   assert.equal(user.lastPollingCursor, undefined);
   assert.equal(publishes, 0);
   assert.equal(bot.skipped.length + user.skipped.length, 2);
+});
+
+test('other bots stay deliverable while only this app is suppressed', async () => {
+  const published = [];
+  const { runner } = makeRunner({
+    publish: async (envelope) => {
+      published.push(envelope.actor.externalId);
+      return { status: 'accepted', mailId: 'mail_1', deliveryCount: 1 };
+    },
+  });
+  const bot = new MockTransport('bot');
+  bot.selfOpenId = 'ou_own_bot';
+  bot.selfAppId = 'cli_self';
+  const other = botEvent({ message_id: 'om_other_bot', sender_type: 'bot', sender_id: 'ou_other_bot' });
+  assert.equal(await runner.processEvent(other, bot), 'accepted');
+  assert.equal(await runner.processEvent(botEvent({ message_id: 'om_self', sender_type: 'bot', sender_id: 'ou_own_bot' }), bot), 'filtered');
+  assert.equal(await runner.processEvent(botEvent({ message_id: 'om_self_app', sender_type: 'bot', sender_id: 'cli_self' }), bot), 'filtered');
+  assert.deepEqual(published, ['ou_other_bot']);
+  assert.deepEqual(bot.skipped, [['om_self', 'self-or-deleted'], ['om_self_app', 'self-or-deleted']]);
+});
+
+test('an unresolved own bot open_id suppresses no bot sender and says so', async () => {
+  const published = [];
+  const { runner } = makeRunner({
+    publish: async (envelope) => {
+      published.push(envelope.actor.externalId);
+      return { status: 'accepted', mailId: 'mail_1', deliveryCount: 1 };
+    },
+  });
+  const bot = new MockTransport('bot');
+  assert.equal(await runner.processEvent(botEvent({ sender_type: 'bot', sender_id: 'ou_unknown_bot' }), bot), 'accepted');
+  assert.deepEqual(published, ['ou_unknown_bot']);
 });
 
 test('account and conversation allowlists run before publish', async () => {
@@ -186,7 +219,11 @@ test('auto falls back to user after a probed bot stream actually fails', async (
   const calls = [];
   const cli = {
     async probeBot() { calls.push('probe-bot'); return { identity: 'bot' }; },
-    async whoami(identity) { calls.push(`whoami-${identity}`); return { identity, selfOpenId: 'ou_self' }; },
+    async whoami(identity) {
+      calls.push(`whoami-${identity}`);
+      return identity === 'bot' ? { identity, appId: 'cli_self' } : { identity, selfOpenId: 'ou_self' };
+    },
+    async resolveBotOpenId(appId) { calls.push(`bot-open-id-${appId}`); return { openId: 'ou_own_bot', chatId: 'oc_1' }; },
   };
   const config = testConfig({ identityMode: 'auto', conversationAllowlist: ['oc_1'] });
   const selector = new IdentitySelector(cli, config);
@@ -207,21 +244,25 @@ test('auto falls back to user after a probed bot stream actually fails', async (
   }));
   await runner.start();
   assert.deepEqual(identities, ['bot', 'user']);
-  assert.deepEqual(calls, ['probe-bot', 'whoami-user'], 'fallback must not require a second bot probe failure');
+  assert.deepEqual(calls, ['probe-bot', 'whoami-bot', 'bot-open-id-cli_self', 'whoami-user'], 'fallback must not require a second bot probe failure');
 });
 
 test('a user transport failure lets auto probe bot again', async () => {
   const calls = [];
   const client = {
     async probeBot() { calls.push('probe-bot'); return { identity: 'bot' }; },
-    async whoami(identity) { calls.push(`whoami-${identity}`); return { identity, selfOpenId: 'ou_self' }; },
+    async whoami(identity) {
+      calls.push(`whoami-${identity}`);
+      return identity === 'bot' ? { identity, appId: 'cli_self' } : { identity, selfOpenId: 'ou_self' };
+    },
+    async resolveBotOpenId(appId) { calls.push(`bot-open-id-${appId}`); return { openId: 'ou_own_bot', chatId: 'oc_1' }; },
   };
   const selector = new IdentitySelector(client, testConfig({ identityMode: 'auto', conversationAllowlist: ['oc_1'] }));
   selector.noteTransportFailure('bot', new Error('bot offline'));
   assert.equal((await selector.select()).identity, 'user');
   selector.noteTransportFailure('user', new Error('polling offline'));
   assert.equal((await selector.select()).identity, 'bot');
-  assert.deepEqual(calls, ['whoami-user', 'probe-bot']);
+  assert.deepEqual(calls, ['whoami-user', 'probe-bot', 'whoami-bot', 'bot-open-id-cli_self']);
 });
 
 test('connected activity resets reconnect backoff after earlier failures', async () => {

@@ -48,7 +48,7 @@ export function createRunner(ctx, config, options = {}) {
   const cli = options.cli || new LarkCli({ ...config, env: options.env });
   const selector = options.selector || new IdentitySelector(cli, config);
   const transportFactory = options.transportFactory || ((selection) => selection.identity === 'bot'
-    ? new BotEventTransport(cli, config)
+    ? new BotEventTransport(cli, { ...config, selfOpenId: selection.selfOpenId, selfAppId: selection.selfAppId })
     : new UserPollingTransport(cli, { ...config, selfOpenId: selection.selfOpenId }));
   const source = options.source || registerSource(ctx, config.sourceInstance);
   const runner = new LarkMailboxRunner({

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { IdentitySelector } from '../lib/source.js';
 import { testConfig } from './helpers.js';
 
-function cli({ botError, userError, calls = [] } = {}) {
+function cli({ botError, userError, unresolvedBot = false, calls = [] } = {}) {
   return {
     calls,
     async probeBot() {
@@ -14,7 +14,13 @@ function cli({ botError, userError, calls = [] } = {}) {
     async whoami(identity) {
       calls.push(`whoami-${identity}`);
       if (userError) throw new Error(userError);
-      return { identity, selfOpenId: 'ou_self' };
+      return identity === 'bot'
+        ? { identity, appId: 'cli_self' }
+        : { identity, selfOpenId: 'ou_self' };
+    },
+    async resolveBotOpenId(appId) {
+      calls.push(`bot-open-id-${appId}`);
+      return { openId: unresolvedBot ? '' : 'ou_own_bot', chatId: 'oc_1' };
     },
   };
 }
@@ -29,18 +35,32 @@ test('explicit user selects degraded polling without probing bot', async () => {
   assert.deepEqual(client.calls, ['whoami-user']);
 });
 
-test('explicit bot probes real-time prerequisites', async () => {
+test('explicit bot probes real-time prerequisites and resolves its own open_id', async () => {
   const client = cli();
   const selector = new IdentitySelector(client, testConfig({ identityMode: 'bot' }));
-  assert.equal((await selector.select()).identity, 'bot');
-  assert.deepEqual(client.calls, ['probe-bot']);
+  const selected = await selector.select();
+  assert.equal(selected.identity, 'bot');
+  assert.equal(selected.selfOpenId, 'ou_own_bot');
+  assert.equal(selected.selfAppId, 'cli_self');
+  assert.deepEqual(client.calls, ['probe-bot', 'whoami-bot', 'bot-open-id-cli_self']);
+});
+
+test('an unresolved bot open_id is reported instead of silently filtering every bot sender', async () => {
+  const client = cli({ unresolvedBot: true });
+  const selector = new IdentitySelector(client, testConfig({ identityMode: 'bot' }));
+  const selected = await selector.select();
+  assert.equal(selected.identity, 'bot');
+  assert.equal(selected.selfOpenId, '');
+  assert.match(selected.detail, /unresolved/);
 });
 
 test('auto prefers bot and never delegates identity choice to CLI auto', async () => {
   const client = cli();
   const selector = new IdentitySelector(client, testConfig({ identityMode: 'auto' }));
-  assert.equal((await selector.select()).identity, 'bot');
-  assert.deepEqual(client.calls, ['probe-bot']);
+  const selected = await selector.select();
+  assert.equal(selected.identity, 'bot');
+  assert.equal(selected.selfOpenId, 'ou_own_bot');
+  assert.deepEqual(client.calls, ['probe-bot', 'whoami-bot', 'bot-open-id-cli_self']);
 });
 
 test('auto falls back to allowlisted user polling with a visible reason', async () => {

@@ -12,6 +12,40 @@ test('Windows default resolves the native CLI executable, not a shell wrapper', 
   assert.deepEqual(target.prefix, []);
 });
 
+test('bot self open_id is resolved from the app_id of the bot member entry', async () => {
+  const calls = [];
+  const cli = new LarkCli({
+    executor: async (args) => {
+      calls.push(args.join(' '));
+      if (args.includes('+chat-list')) return { ok: true, data: { chats: [{ chat_id: 'oc_probe' }] } };
+      return { ok: true, data: { bots: [{ app_id: 'cli_other', member_id: 'ou_other' }, { app_id: 'cli_self', member_id: 'ou_self' }] } };
+    },
+  });
+  const resolved = await cli.resolveBotOpenId('cli_self');
+  assert.deepEqual(resolved, { openId: 'ou_self', chatId: 'oc_probe' });
+  assert.match(calls[0], /im \+chat-list --as bot --page-size 1/);
+  assert.match(calls[1], /im \+chat-members-list --as bot --chat-id oc_probe --member-types bot/);
+});
+
+test('bot self open_id resolution degrades to empty when nothing matches', async () => {
+  const cli = new LarkCli({
+    executor: async (args) => (args.includes('+chat-list')
+      ? { ok: true, data: { chats: [] } }
+      : { ok: true, data: { bots: [] } }),
+  });
+  assert.deepEqual(await cli.resolveBotOpenId('cli_self'), { openId: '', chatId: '' });
+  assert.deepEqual(await cli.resolveBotOpenId(''), { openId: '', chatId: '' });
+});
+
+test('whoami keeps the bot appId next to the user open_id', async () => {
+  const cli = new LarkCli({
+    executor: async () => ({ available: true, identity: 'bot', appId: 'cli_self', tokenStatus: 'ready' }),
+  });
+  const info = await cli.whoami('bot');
+  assert.equal(info.appId, 'cli_self');
+  assert.equal(info.selfOpenId, '');
+});
+
 test('user polling command is read-only and uses offset ISO without resource downloads', async () => {
   let invocation;
   const cli = new LarkCli({

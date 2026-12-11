@@ -102,7 +102,7 @@ plugin_manager action=install_bundle target=<path-to-lark-mailbox>
 
 | 模式 | 行为 | 限制 |
 | --- | --- | --- |
-| `bot` | 先做只读 dry-run 探测，再消费 `im.message.receive_v1` 实时事件；显式 Bot 身份监听其所在全部会话 | 过滤所有 bot 发送者以避免回声；只有本地高水位，没有 Lark 侧 ack；不覆盖 Bot 未加入的会话 |
+| `bot` | 先做只读 dry-run 探测，再消费 `im.message.receive_v1` 实时事件；显式 Bot 身份监听其所在全部会话 | 只过滤本应用自己发出的消息，其他机器人的消息照常投递；只有本地高水位，没有 Lark 侧 ack；不覆盖 Bot 未加入的会话 |
 | `user` | 用 `whoami` 取得自身 open_id，按间隔轮询已选会话的历史消息 | 始终是 `degraded`；按 `id_type=app_id/open_bot_id` 过滤应用回声，按 open_id 过滤本人，不误滤其他用户；只覆盖话题根消息；不回补停机期间的消息 |
 | `auto` | 先探测 bot；Bot 可用时仍按已选会话过滤；bot 不可用且 user 已登录并配置了会话白名单时降级；user 失败后重探 bot | 两者都不可用时保持 degraded 并指数退避，不伪造实时能力；全量监听请显式选择 Bot |
 
@@ -145,7 +145,7 @@ lark-cli
 
 - **不承诺 exactly-once**：事件从 CLI stdout 到 Mailbox 持久化之间存在崩溃窗口，`message_id` 去重只能处理已再次到达的重复事件。
 - **user 模式不是实时**：轮询有间隔，状态始终为 degraded；只保证话题根消息，不保证所有 thread reply；Host 重启后重新建立基线，不补抓停机期间的消息。
-- **bot 模式会过滤所有 bot 发送者**：包括其他机器人，这是为了避免回声的保守取舍。
+- **bot 模式只过滤自己**：`whoami --as bot` 只返回 `appId`，而实时事件里的 `sender_id` 是 open_id，因此启动时会用 `im +chat-list` + `im +chat-members-list` 把 `app_id` 映射成自身 open_id，只抑制本应用自己发出的消息，其他机器人（含其他 Agent）的消息照常进入邮箱。映射失败时不做任何 bot 过滤，并在来源详情里标注 `own bot open_id unresolved`——这也是唯一的回声风险窗口。
 - **并存开销**：同一 Profile 中若还有其它 Lark 轮询插件，会重复请求历史接口并可能产生重复通知；本插件不会停用或修改它们。
 - **第一版规模**：每个会话每轮翻页数、事件预算和正文长度都有上限，适合中小流量场景。
 
