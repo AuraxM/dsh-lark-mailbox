@@ -76,7 +76,7 @@ export class MockTransport {
   }
 }
 
-export function makeRunner({ publish, config = testConfig(), sleep = async () => {}, selector, transportFactory } = {}) {
+export function makeRunner({ publish, config = testConfig(), sleep = async () => {}, selector, transportFactory, stopTimeoutMs } = {}) {
   const statuses = [];
   const source = {
     publish: publish || (async () => ({ status: 'accepted', mailId: 'mail_1', deliveryCount: 1 })),
@@ -88,6 +88,7 @@ export function makeRunner({ publish, config = testConfig(), sleep = async () =>
     selector: selector || { async select() { return { identity: 'bot', detail: 'mock' }; } },
     transportFactory: transportFactory || (() => new MockTransport()),
     sleep,
+    stopTimeoutMs,
   });
   return { runner, statuses, source };
 }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Config, RUNTIME_DEFAULTS, checkConfig, checkRuntimeConfig, validateConfig } from '../lib/config.js';
 import { hasForbiddenEnvelopeFields, normalizeMessage, passesAllowlists } from '../lib/normalize.js';
+import { LARK_SETTINGS } from '../lib/settings.js';
 import { botEvent, userMessage } from './helpers.js';
 
 test('Config is a dependency-free Standard Schema with safe defaults', () => {
@@ -92,4 +93,18 @@ test('runtime source config rejects secret and static fields plus empty message 
   assert.ok(checkRuntimeConfig({ appSecret: 'no', enabled: false }).issues);
   assert.ok(checkRuntimeConfig({ enabled: false, messageTypeAllowlist: [] }).issues);
   assert.ok(checkRuntimeConfig({ enabled: false, cliPath: 'somewhere' }).issues);
+});
+
+test('legacy oversized text budgets clamp to the Mailbox 65536-byte ceiling everywhere', () => {
+  const staticResult = checkConfig({ maxTextBytes: 1048576 });
+  const runtimeResult = checkRuntimeConfig({ maxTextBytes: 1048576 });
+  assert.equal(staticResult.issues, undefined);
+  assert.equal(runtimeResult.issues, undefined);
+  assert.equal(staticResult.value.maxTextBytes, 65536);
+  assert.equal(runtimeResult.value.maxTextBytes, 65536);
+  const field = LARK_SETTINGS.groups.flatMap((group) => group.fields).find((entry) => entry.key === 'maxTextBytes');
+  assert.equal(field.max, 65536);
+  const envelope = normalizeMessage(botEvent({ content: 'x'.repeat(70000) }), { identityMode: 'bot', maxTextBytes: 1048576 });
+  assert.ok(Buffer.byteLength(envelope.content.text, 'utf8') <= 65536);
+  assert.equal(envelope.attributes['lark.truncated'], true);
 });

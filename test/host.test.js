@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, createRunner, inject } from '../index.js';
 import { abortableDelay } from '../lib/util.js';
-import { MockTransport } from './helpers.js';
+import { botEvent, MockTransport } from './helpers.js';
 
 function host() {
   const registration = {};
@@ -250,4 +250,89 @@ test('Lark auth and chat-discovery actions return safe data-only payloads', asyn
   const chats = await registration.definition.actions.listChats({ query: 'build' });
   assert.deepEqual(chats.items, [{ value: 'oc_build', label: 'Build Group', description: 'group' }]);
   await effects[0]();
+});
+
+test('Settings runtime defaults do not erase a static account allowlist', async () => {
+  const { ctx, effects, source, setRuntimeConfig, emitConfig } = host();
+  setRuntimeConfig({ ...source.getConfig(), enabled: false });
+  const published = [];
+  source.publish = async (envelope) => { published.push(envelope.actor.externalId); return { status: 'accepted' }; };
+  let receive;
+  const transport = new MockTransport('bot');
+  transport.run = async (onEvent, { signal }) => {
+    receive = onEvent;
+    await abortableDelay(60000, signal);
+  };
+  await apply(ctx, { accountAllowlist: ['ou_alice'] }, {
+    selector: { async select() { return { identity: 'bot', detail: 'mock' }; } },
+    transportFactory: () => transport,
+  });
+  await emitConfig({ ...source.getConfig(), enabled: true });
+  try {
+    await receive(botEvent({ message_id: 'om_alice', sender_id: 'ou_alice' }));
+    await receive(botEvent({ message_id: 'om_mallory', sender_id: 'ou_mallory' }));
+    assert.deepEqual(published, ['ou_alice']);
+  } finally {
+    await effects[0]();
+  }
+});
+
+test('static and runtime account allowlists compose as a non-widening intersection', async () => {
+  const { ctx, effects, source, setRuntimeConfig } = host();
+  setRuntimeConfig({ ...source.getConfig(), accountAllowlist: ['ou_shared', 'ou_runtime'] });
+  const published = [];
+  source.publish = async (envelope) => { published.push(envelope.actor.externalId); return { status: 'accepted' }; };
+  let receive;
+  const transport = new MockTransport('bot');
+  transport.run = async (onEvent, { signal }) => {
+    receive = onEvent;
+    await abortableDelay(60000, signal);
+  };
+  await apply(ctx, { accountAllowlist: ['ou_static', 'ou_shared'] }, {
+    selector: { async select() { return { identity: 'bot', detail: 'mock' }; } },
+    transportFactory: () => transport,
+  });
+  try {
+    for (const sender of ['ou_static', 'ou_shared', 'ou_runtime']) {
+      await receive(botEvent({ message_id: `om_${sender}`, sender_id: sender }));
+    }
+    assert.deepEqual(published, ['ou_shared']);
+  } finally {
+    await effects[0]();
+  }
+});
+
+test('an immediately delivered Settings revision is serialized after initial startup', async () => {
+  const { ctx, effects, source } = host();
+  let saved;
+  const onConfigChange = source.onConfigChange.bind(source);
+  source.onConfigChange = (listener) => {
+    const off = onConfigChange(listener);
+    saved = listener({ ...source.getConfig(), maxEventsPerMinute: 2 }, { revision: 2 });
+    return off;
+  };
+  const transports = [];
+  const applying = apply(ctx, {}, {
+    selector: { async select() { return { identity: 'bot', detail: 'mock' }; } },
+    transportFactory: () => {
+      const transport = new MockTransport('bot');
+      transport.run = (_onEvent, { signal }) => new Promise((resolve) => {
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', resolve, { once: true });
+      });
+      transports.push(transport);
+      return transport;
+    },
+  });
+  await applying;
+  await saved;
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    assert.equal(transports.length, 2);
+    assert.equal(transports.filter((transport) => transport.closed === 0).length, 1, 'only the latest runner may remain active');
+    assert.equal(transports[0].closed, 1, 'the superseded initial runner is stopped');
+  } finally {
+    await effects[0]();
+  }
+  assert.ok(transports.every((transport) => transport.closed === 1), 'teardown leaves no orphaned runner');
 });

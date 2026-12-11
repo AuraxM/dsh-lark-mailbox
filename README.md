@@ -80,7 +80,7 @@ plugin_manager action=install_bundle target=<path-to-lark-mailbox>
 | `pollPageLimit` | `4` | 每个会话每轮最多翻页数（页大小固定 50） |
 | `reconnectInitialMs` / `reconnectMaxMs` | `1000` / `30000` | 身份探测、断线与发布重试的指数退避区间 |
 | `publishRetryMaxMs` | `30000` | 单次 retryable 发布的最大退避 |
-| `processStopGraceMs` | `5000` | stdin EOF 后等待退出的时间，超时才发 SIGTERM |
+| `processStopGraceMs` | `5000` | stdin EOF 后等待退出的时间，超时才发 SIGTERM；runner 停止等待也有由其派生的有界超时 |
 | `cliTimeoutMs` | `30000` | dry-run、whoami、单页轮询等短命令超时 |
 
 ### 运行时配置
@@ -90,10 +90,10 @@ plugin_manager action=install_bundle target=<path-to-lark-mailbox>
 | `enabled` | `false` | 关闭时不启动监听，也不执行轮询 |
 | `identityMode` | `auto` | `auto` / `bot` / `user`；显式 `bot` 实时监听 Bot 所在全部会话 |
 | `conversationAllowlist` | `[]` | `user`/`auto` 启用时必填（至少一项），按 chat_id 在发布前过滤；显式 `bot` 忽略该列表并监听全部 Bot 会话 |
-| `accountAllowlist` | `[]` | 可选，发送者 open_id 白名单；Settings 默认不展示 |
+| `accountAllowlist` | `[]` | 可选，发送者 open_id 白名单；Settings 默认不展示。静态与运行时名单分层取交集，空运行时名单不会清空静态限制 |
 | `messageTypeAllowlist` | `["text", "post"]` | 只接收选中的消息类型 |
 | `maxEventsPerMinute` | `60` | 来源级每分钟事件预算，超出部分丢弃并标记 degraded |
-| `maxTextBytes` | `32768` | 单条正文 UTF-8 字节上限，超出截断并标记 `lark.truncated` |
+| `maxTextBytes` | `32768` | 单条正文 UTF-8 字节上限，最高 `65536`；超出截断并标记 `lark.truncated`，旧版较大配置保存/加载时安全 clamp |
 | `pollIntervalMs` | `15000` | 用户轮询间隔，仅 user 模式使用 |
 
 配置按 revision 保存，冲突时不会覆盖他人的修改；写入只接受本机 Settings 发起的请求，Agent 工具没有修改来源配置的能力。
@@ -103,7 +103,7 @@ plugin_manager action=install_bundle target=<path-to-lark-mailbox>
 | 模式 | 行为 | 限制 |
 | --- | --- | --- |
 | `bot` | 先做只读 dry-run 探测，再消费 `im.message.receive_v1` 实时事件；显式 Bot 身份监听其所在全部会话 | 过滤所有 bot 发送者以避免回声；只有本地高水位，没有 Lark 侧 ack；不覆盖 Bot 未加入的会话 |
-| `user` | 用 `whoami` 取得自身 open_id，按间隔轮询已选会话的历史消息 | 始终是 `degraded`；只覆盖话题根消息；不回补停机期间的消息 |
+| `user` | 用 `whoami` 取得自身 open_id，按间隔轮询已选会话的历史消息 | 始终是 `degraded`；按 `id_type=app_id/open_bot_id` 过滤应用回声，按 open_id 过滤本人，不误滤其他用户；只覆盖话题根消息；不回补停机期间的消息 |
 | `auto` | 先探测 bot；Bot 可用时仍按已选会话过滤；bot 不可用且 user 已登录并配置了会话白名单时降级；user 失败后重探 bot | 两者都不可用时保持 degraded 并指数退避，不伪造实时能力；全量监听请显式选择 Bot |
 
 ## 工作原理
@@ -126,10 +126,12 @@ lark-cli
 几个关键约定：
 
 - `eventId` 使用 Lark `message_id`；CLI 的 `event_id` 只作为 `lark.deliveryEventId` 诊断属性，不参与去重。
-- `accepted` / `duplicate` 在 Mail 与 Delivery 快照落盘后才返回，来源随后才推进游标。
+- `accepted` / `duplicate` 在 Mail 与 Delivery 快照落盘后才返回，来源随后才推进游标；明确过滤、拒绝或限流丢弃的记录也会安全推进，避免每轮重扫已终结前缀。
+- 轮询按 `create_time` 升序且起点包含当前游标，配合 message_id `seen` 保留同时间未处理记录；跨页 continuation 不会因游标推进而丢失同时间消息。`retryable` 或中止的记录不推进。
 - `retryable` 用同一 `eventId` 退避重试；`rejected` 不做原样重试。
-- 正文按 UTF-8 字节截断且不切断 code point；附件只保留有界元数据，不传 Base64。
-- 账号白名单始终执行；用户/自动身份的会话白名单在发布前按 AND 执行，Bot 身份监听全部 Bot 会话。
+- 正文按 UTF-8 字节截断且不切断 code point，正文预算与直接归一化都不超过 65536 字节；附件只保留有界元数据，不传 Base64。
+- 静态与运行时账号白名单作为两层限制分别执行（非空时等价于交集，空交集会全部拒绝），运行时默认值不会放宽静态权限；用户/自动身份的会话白名单在发布前按 AND 执行，Bot 身份监听全部 Bot 会话。
+- 每个轮询会话独立建立 baseline 和恢复异常；单会话失败只降级该会话，不阻断其他会话，也不会让未确认 baseline 的会话发布 backlog。
 
 ## 安全与隐私
 
@@ -178,7 +180,7 @@ node --test test/*.test.js
 node scripts/validate.mjs
 ```
 
-当前状态：17 个 JavaScript 文件通过语法检查，55 个测试全部通过。
+当前状态：17 个 JavaScript 文件通过语法检查，65 个测试全部通过。
 
 ## 目录结构
 

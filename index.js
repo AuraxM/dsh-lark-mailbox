@@ -58,6 +58,8 @@ export function createRunner(ctx, config, options = {}) {
     transportFactory,
     sleep: options.sleep,
     now: options.now,
+    accountAllowlists: options.accountAllowlists,
+    stopTimeoutMs: options.stopTimeoutMs,
   });
   return { runner, source, cli };
 }
@@ -156,7 +158,11 @@ export async function apply(ctx, rawConfig, options = {}) {
       return;
     }
     const merged = validateConfig({ ...staticConfig, ...currentRuntimeConfig });
-    const built = createRunner(ctx, merged, { ...options, source });
+    const built = createRunner(ctx, merged, {
+      ...options,
+      source,
+      accountAllowlists: [staticConfig.accountAllowlist, currentRuntimeConfig.accountAllowlist],
+    });
     activeRunner = built.runner;
     try {
       source.setStatus({ state: 'degraded', detail: 'starting with saved Mailbox Settings' });
@@ -172,6 +178,11 @@ export async function apply(ctx, rawConfig, options = {}) {
     }
   }
 
+  // Put initial activation on the same chain before subscribing. Some source
+  // implementations deliver the newest saved revision synchronously from
+  // onConfigChange; it must never overlap the initial runner construction.
+  const initialWork = Promise.resolve().then(() => applyRuntimeConfig(source.getConfig()));
+  configChain = initialWork.catch(() => {});
   const offConfig = source.onConfigChange((next) => {
     const work = configChain.then(() => applyRuntimeConfig(next));
     configChain = work.catch(() => {});
@@ -190,5 +201,6 @@ export async function apply(ctx, rawConfig, options = {}) {
       }
     }
   }, 'lark-mailbox teardown');
-  await applyRuntimeConfig(source.getConfig());
+  await initialWork;
+  await configChain;
 }

@@ -80,13 +80,12 @@ test('uncertain same-time baseline is rejected before polling can publish backlo
       };
     },
   };
-  let published = 0;
   const transport = new UserPollingTransport(cli, {
     conversationAllowlist: ['oc_chat_1'],
     pollPageLimit: 1,
   });
-  await assert.rejects(transport.run(async () => { published += 1; }), /baseline uncertain/);
-  assert.equal(published, 0);
+  await assert.rejects(transport.baseline('oc_chat_1', new AbortController().signal), /baseline uncertain/);
+  assert.equal(transport.state('oc_chat_1').baselineReady, false, 'an uncertain baseline can never enter asc publishing');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].order, 'desc');
 });
@@ -146,15 +145,149 @@ test('invalid continuation token stays degraded without restarting or skipping t
   assert.ok(statuses.some((status) => status.state === 'degraded' && /retaining position/.test(status.detail)));
 });
 
-test('user skipped messages do not advance the real polling time cursor', async () => {
+test('terminally skipped user messages advance the real polling time cursor', async () => {
   const latest = userMessage({ message_id: 'om_latest', create_time: '1700000000' });
   const cli = { async listMessages() { return { messages: [latest], hasMore: false, nextToken: '' }; } };
   const transport = new UserPollingTransport(cli, { conversationAllowlist: ['oc_chat_1'] });
   await transport.baseline('oc_chat_1', new AbortController().signal);
-  const before = transport.state('oc_chat_1').cursorMs;
   transport.markSkipped(userMessage({ message_id: 'om_rejected', create_time: '1700000002' }));
-  assert.equal(transport.state('oc_chat_1').cursorMs, before);
-  assert.equal(transport.lastPollingCursor, undefined);
+  assert.equal(transport.state('oc_chat_1').cursorMs, 1700000002000);
+  assert.equal(transport.lastPollingCursor.messageId, 'om_rejected');
+});
+
+test('continuous terminal filtering beyond page capacity advances without rescanning drained pages', async () => {
+  const latest = userMessage({ message_id: 'om_latest', create_time: '1700000000' });
+  const filtered = Array.from({ length: 120 }, (_, index) => userMessage({
+    message_id: `om_filtered_${index + 1}`,
+    create_time: String(1700000001 + index),
+    msg_type: 'image',
+  }));
+  const fresh = userMessage({ message_id: 'om_after_filters', create_time: '1700000121' });
+  const ascCalls = [];
+  let drained = false;
+  const cli = {
+    async listMessages(args) {
+      if (args.order === 'desc') return { messages: [latest], hasMore: false, nextToken: '' };
+      ascCalls.push(args);
+      if (drained) return { messages: [fresh], hasMore: false, nextToken: '' };
+      if (!args.pageToken) return { messages: filtered.slice(0, 50), hasMore: true, nextToken: 'filtered-2' };
+      if (args.pageToken === 'filtered-2') return { messages: filtered.slice(50, 100), hasMore: true, nextToken: 'filtered-3' };
+      assert.equal(args.pageToken, 'filtered-3');
+      return { messages: filtered.slice(100), hasMore: false, nextToken: '' };
+    },
+  };
+  const transport = new UserPollingTransport(cli, {
+    conversationAllowlist: ['oc_chat_1'],
+    pollPageLimit: 1,
+  });
+  const signal = new AbortController().signal;
+  await transport.baseline('oc_chat_1', signal);
+  const emitted = [];
+  for (let round = 0; round < 3; round += 1) {
+    await transport.pollChat('oc_chat_1', async (raw) => {
+      emitted.push(raw.message_id);
+      transport.markSkipped(raw, 'message-type');
+    }, signal, () => {});
+  }
+  assert.equal(emitted.length, 120);
+  assert.equal(transport.state('oc_chat_1').continuation, undefined);
+  assert.equal(transport.state('oc_chat_1').cursorMs, 1700000120000);
+  drained = true;
+  await transport.pollChat('oc_chat_1', async (raw) => {
+    emitted.push(raw.message_id);
+    transport.commitPollingCursor(raw);
+  }, signal, () => {});
+  assert.equal(ascCalls.at(-1).startMs, 1700000120000);
+  assert.equal(ascCalls.at(-1).pageToken, '');
+  assert.equal(emitted.at(-1), 'om_after_filters');
+});
+
+test('same-time filtered pages retain continuation until every same-time ID is handled', async () => {
+  const latest = userMessage({ message_id: 'om_latest', create_time: '1700000000' });
+  const skipped = Array.from({ length: 50 }, (_, index) => userMessage({
+    message_id: `om_same_filtered_${index}`,
+    create_time: '1700000001',
+  }));
+  const allowed = userMessage({ message_id: 'om_same_allowed', create_time: '1700000001' });
+  const cli = {
+    async listMessages(args) {
+      if (args.order === 'desc') return { messages: [latest], hasMore: false, nextToken: '' };
+      if (!args.pageToken) return { messages: skipped, hasMore: true, nextToken: 'same-time-2' };
+      return { messages: [allowed], hasMore: false, nextToken: '' };
+    },
+  };
+  const transport = new UserPollingTransport(cli, { conversationAllowlist: ['oc_chat_1'], pollPageLimit: 1 });
+  const signal = new AbortController().signal;
+  await transport.baseline('oc_chat_1', signal);
+  const emitted = [];
+  await transport.pollChat('oc_chat_1', async (raw) => {
+    emitted.push(raw.message_id);
+    transport.markSkipped(raw, 'message-type');
+  }, signal, () => {});
+  await transport.pollChat('oc_chat_1', async (raw) => {
+    emitted.push(raw.message_id);
+    transport.commitPollingCursor(raw);
+  }, signal, () => {});
+  assert.equal(emitted.at(-1), 'om_same_allowed');
+  assert.equal(emitted.length, 51);
+});
+
+test('a baseline failure is isolated and retried without blocking healthy conversations', async () => {
+  const latest = userMessage({ message_id: 'om_good_latest', chat_id: 'oc_good', create_time: '1700000000' });
+  const fresh = userMessage({ message_id: 'om_good_fresh', chat_id: 'oc_good', create_time: '1700000001' });
+  let badAttempts = 0;
+  let rounds = 0;
+  let transport;
+  const statuses = [];
+  const cli = {
+    async listMessages(args) {
+      if (args.chatId === 'oc_bad') {
+        badAttempts += 1;
+        throw new Error('bad conversation unavailable');
+      }
+      if (args.order === 'desc') return { messages: [latest], hasMore: false, nextToken: '' };
+      return { messages: [latest, fresh], hasMore: false, nextToken: '' };
+    },
+  };
+  transport = new UserPollingTransport(cli, {
+    conversationAllowlist: ['oc_bad', 'oc_good'],
+    delay: async () => { rounds += 1; if (rounds === 2) transport.controller.abort(); },
+  });
+  const emitted = [];
+  await transport.run(async (raw) => {
+    emitted.push(raw.message_id);
+    transport.commitPollingCursor(raw);
+  }, { onStatus: (status) => statuses.push(status) });
+  assert.deepEqual(emitted, ['om_good_fresh']);
+  assert.ok(badAttempts >= 2, 'the failed conversation is retried on a later round');
+  assert.ok(statuses.some((status) => /oc_bad/.test(status.detail) && /baseline/.test(status.detail)));
+});
+
+test('a polling failure is isolated so later conversations continue in the same round', async () => {
+  const goodLatest = userMessage({ message_id: 'om_good_latest', chat_id: 'oc_good', create_time: '1700000000' });
+  const goodFresh = userMessage({ message_id: 'om_good_fresh', chat_id: 'oc_good', create_time: '1700000001' });
+  const badLatest = userMessage({ message_id: 'om_bad_latest', chat_id: 'oc_bad', create_time: '1700000000' });
+  let rounds = 0;
+  let transport;
+  const statuses = [];
+  const cli = {
+    async listMessages(args) {
+      if (args.order === 'desc') return { messages: [args.chatId === 'oc_bad' ? badLatest : goodLatest], hasMore: false, nextToken: '' };
+      if (args.chatId === 'oc_bad') throw new Error('transient polling failure');
+      return { messages: [goodLatest, goodFresh], hasMore: false, nextToken: '' };
+    },
+  };
+  transport = new UserPollingTransport(cli, {
+    conversationAllowlist: ['oc_bad', 'oc_good'],
+    delay: async () => { rounds += 1; if (rounds === 2) transport.controller.abort(); },
+  });
+  const emitted = [];
+  await transport.run(async (raw) => {
+    emitted.push(raw.message_id);
+    transport.commitPollingCursor(raw);
+  }, { onStatus: (status) => statuses.push(status) });
+  assert.deepEqual(emitted, ['om_good_fresh']);
+  assert.ok(statuses.some((status) => /oc_bad/.test(status.detail) && /polling failed/.test(status.detail)));
 });
 
 test('bounded NDJSON parser reports oversized records and resumes at the next line', async () => {

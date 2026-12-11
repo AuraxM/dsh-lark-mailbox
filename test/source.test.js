@@ -283,3 +283,45 @@ test('per-minute event budget drops excess before publish and reports degraded',
   assert.ok(statuses.some((status) => status.state === 'degraded' && /event budget/.test(status.detail)));
   assert.deepEqual(transport.skipped.at(-1), ['om_budget_2', 'rate-limit']);
 });
+
+test('user polling filters real app sender id types without filtering other users', async () => {
+  const published = [];
+  const { runner } = makeRunner({
+    config: testConfig({ identityMode: 'user', conversationAllowlist: ['oc_chat_1'] }),
+    publish: async (envelope) => { published.push(envelope.eventId); return { status: 'accepted' }; },
+  });
+  const transport = new MockTransport('user');
+  for (const idType of ['app_id', 'open_bot_id']) {
+    const raw = userMessage({
+      message_id: `om_app_${idType}`,
+      sender: { id: 'cli_self_app', id_type: idType, sender_type: 'app', name: 'Lark app' },
+    });
+    assert.equal(await runner.processEvent(raw, transport), 'filtered');
+  }
+  const otherUser = userMessage({
+    message_id: 'om_other_user',
+    sender: { id: 'ou_other', id_type: 'open_id', sender_type: 'user', name: 'Other user' },
+  });
+  assert.equal(await runner.processEvent(otherUser, transport), 'accepted');
+  assert.deepEqual(published, ['om_other_user']);
+});
+
+test('stop is bounded when transport run and close never settle, and late rejection is handled', async () => {
+  let rejectRun;
+  const transport = new MockTransport('bot');
+  transport.run = () => new Promise((_, reject) => { rejectRun = reject; });
+  transport.close = () => new Promise(() => {});
+  const { runner } = makeRunner({
+    transportFactory: () => transport,
+    stopTimeoutMs: 5,
+  });
+  runner.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  const outcome = await Promise.race([
+    runner.stop().then(() => 'stopped'),
+    new Promise((resolve) => setTimeout(() => resolve('timed-out'), 100)),
+  ]);
+  assert.equal(outcome, 'stopped');
+  rejectRun(new Error('late transport failure'));
+  await new Promise((resolve) => setImmediate(resolve));
+});
